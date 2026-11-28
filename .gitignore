@@ -2,10 +2,10 @@
 !.gitignore
 !INKREMENTACJA_WERSJI.txt
 
-!/*/
-!/*/gradlew.bat
-!/*/build.gradle
-!/*/*.jar
+!/**/**/
+!/**/**/gradlew.bat
+!/**/**/build.gradle
+!/**/**/*.jar
 
-!/*/src/
-!/*/src/**
+!/**/**/src/
+!/**/**/src/**
