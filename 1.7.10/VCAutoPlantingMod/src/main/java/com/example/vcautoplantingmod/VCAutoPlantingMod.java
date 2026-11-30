@@ -6,15 +6,19 @@ import cpw.mods.fml.common.event.FMLInitializationEvent;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
+import cpw.mods.fml.common.registry.GameData;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.block.Block;
 import net.minecraft.block.material.Material;
 import net.minecraft.entity.item.EntityItem;
 import net.minecraft.init.Blocks;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemBlock;
 import net.minecraft.item.ItemStack;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.MathHelper;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
@@ -33,11 +37,10 @@ public class VCAutoPlantingMod {
 
     public static final String MODID = "vcautoplantingmod";
     public static final String NAME = "VCAutoPlantingMod";
-    public static final String VERSION = "1.2.0d";
+    public static final String VERSION = "1.3.0";
 
-    // Run scan every 20 server ticks (1 second at 20 TPS)
     private static final int CHECK_INTERVAL_TICKS = 20;
-    private static final boolean DEBUG = true;
+    private static final boolean DEBUG = false;
 
     private static Logger logger;
     private int tickCounter = 0;
@@ -50,7 +53,7 @@ public class VCAutoPlantingMod {
     @Mod.EventHandler
     public void init(FMLInitializationEvent event) {
         FMLCommonHandler.instance().bus().register(this);
-        logger.info(NAME + " " + VERSION + " initialized (server-side auto-plant active).");
+        logger.info(NAME + " " + VERSION + " initialized (server-side auto-plant with NBT preservation active).");
     }
 
     @SubscribeEvent
@@ -78,6 +81,7 @@ public class VCAutoPlantingMod {
         }
     }
 
+    @SuppressWarnings("unchecked")
     private void scanWorldItems(WorldServer world) {
         List<Object> snapshot = new ArrayList<Object>(world.loadedEntityList);
 
@@ -97,15 +101,11 @@ public class VCAutoPlantingMod {
                 continue;
             }
 
-            if (!isSaplingAny(stack)) {
+            if (!isValidSapling(stack)) {
                 continue;
             }
 
             if (!entityItem.onGround) {
-                if (DEBUG) {
-                    logger.info("Sapling item airborne (onGround=false): " + stack.getDisplayName()
-                        + " x" + stack.stackSize + " at (" + entityItem.posX + ", " + entityItem.posY + ", " + entityItem.posZ + ")");
-                }
                 continue;
             }
 
@@ -113,7 +113,7 @@ public class VCAutoPlantingMod {
         }
     }
 
-    private boolean isSaplingAny(ItemStack stack) {
+    private boolean isValidSapling(ItemStack stack) {
         int saplingOreId = OreDictionary.getOreID("treeSapling");
         int[] oreIds = OreDictionary.getOreIDs(stack);
         for (int id : oreIds) {
@@ -121,6 +121,41 @@ public class VCAutoPlantingMod {
                 return true;
             }
         }
+
+        Item item = stack.getItem();
+        if (item == null) {
+            return false;
+        }
+
+        String registryName = GameData.getItemRegistry().getNameForObject(item);
+        if (registryName == null) {
+            return false;
+        }
+
+        int meta = stack.getItemDamage();
+
+        if ("TConstruct:slime.sapling".equals(registryName) && meta == 0) {
+            return true;
+        }
+        if ("ForbiddenMagic:TaintSapling".equals(registryName)) {
+            return true;
+        }
+        if ("TwilightForest:tile.TFSapling".equals(registryName)) {
+            return true;
+        }
+        if ("GalaxySpace:barnardaCsapling".equals(registryName)) {
+            return true;
+        }
+        if ("thaumicbases:goldenOakSapling".equals(registryName)) {
+            return true;
+        }
+        if ("Forestry:sapling".equals(registryName)) {
+            return true;
+        }
+        if (registryName.startsWith("harvestcraft:pam") && registryName.endsWith("Sapling")) {
+            return true;
+        }
+
         return false;
     }
 
@@ -158,6 +193,61 @@ public class VCAutoPlantingMod {
         return saplingBlock.canPlaceBlockAt(world, x, y, z);
     }
 
+    /**
+     * Creates a single-item copy of the stack so placeBlockAt can read metadata/NBT
+     * without mutating the original EntityItem stack before consumption.
+     */
+    private ItemStack createSingleSaplingCopy(ItemStack source) {
+        ItemStack single = source.copy();
+        single.stackSize = 1;
+        return single;
+    }
+
+    private boolean placeSingleSaplingPreservingNbt(World world, ItemBlock itemBlock,
+                                                   Block saplingBlock, ItemStack sourceStack,
+                                                   int metadata, int x, int y, int z) {
+        ItemStack singleCopy = createSingleSaplingCopy(sourceStack);
+        boolean placed = itemBlock.placeBlockAt(
+            singleCopy,
+            null,
+            world,
+            x,
+            y,
+            z,
+            1, // Top face (ForgeDirection.UP)
+            0.5F,
+            1.0F,
+            0.5F,
+            metadata
+        );
+
+        if (!placed) {
+            placed = world.setBlock(x, y, z, saplingBlock, metadata, 3);
+        }
+
+        if (placed && sourceStack.hasTagCompound()) {
+            TileEntity te = world.getTileEntity(x, y, z);
+            if (te != null) {
+                NBTTagCompound tag = new NBTTagCompound();
+                te.writeToNBT(tag);
+                // Merge item NBT tags (like Forestry genome/species data) while keeping coordinates
+                NBTTagCompound itemTag = (NBTTagCompound) sourceStack.getTagCompound().copy();
+                for (Object keyObj : itemTag.func_150296_c()) {
+                    String key = (String) keyObj;
+                    tag.setTag(key, itemTag.getTag(key).copy());
+                }
+                tag.setInteger("x", x);
+                tag.setInteger("y", y);
+                tag.setInteger("z", z);
+                te.readFromNBT(tag);
+                te.markDirty();
+                world.markBlockForUpdate(x, y, z);
+            }
+        }
+
+        return placed;
+    }
+
     private void tryPlantSapling(World world, EntityItem entityItem, ItemStack stack) {
         if (!(stack.getItem() instanceof ItemBlock)) {
             if (DEBUG) {
@@ -184,7 +274,7 @@ public class VCAutoPlantingMod {
         }
 
         if (stack.stackSize >= 4 && isBigTreeSapling(saplingBlock, metadata)) {
-            if (tryPlant2x2(world, entityItem, stack, saplingBlock, metadata, x, targetY, z)) {
+            if (tryPlant2x2(world, entityItem, stack, itemBlock, saplingBlock, metadata, x, targetY, z)) {
                 return;
             }
         }
@@ -198,14 +288,17 @@ public class VCAutoPlantingMod {
             return;
         }
 
-        if (world.setBlock(x, targetY, z, saplingBlock, metadata, 3)) {
-            logger.info("Planted 1x1 " + stack.getDisplayName() + " at (" + x + ", " + targetY + ", " + z + ")");
+        if (placeSingleSaplingPreservingNbt(world, itemBlock, saplingBlock, stack, metadata, x, targetY, z)) {
+            if (DEBUG) {
+                logger.info("Planted 1x1 " + stack.getDisplayName() + " at (" + x + ", " + targetY + ", " + z + ")");
+            }
             consumeSaplings(entityItem, stack, 1);
         }
     }
 
     private boolean tryPlant2x2(World world, EntityItem entityItem, ItemStack stack,
-                                Block saplingBlock, int metadata, int x, int y, int z) {
+                                ItemBlock itemBlock, Block saplingBlock, int metadata,
+                                int x, int y, int z) {
         int[][] cornerOffsets = {
             { 0,  0},
             {-1,  0},
@@ -222,12 +315,14 @@ public class VCAutoPlantingMod {
              && canPlaceSaplingAt(world, saplingBlock, startX,     y, startZ + 1)
              && canPlaceSaplingAt(world, saplingBlock, startX + 1, y, startZ + 1)) {
 
-                world.setBlock(startX,     y, startZ,     saplingBlock, metadata, 3);
-                world.setBlock(startX + 1, y, startZ,     saplingBlock, metadata, 3);
-                world.setBlock(startX,     y, startZ + 1, saplingBlock, metadata, 3);
-                world.setBlock(startX + 1, y, startZ + 1, saplingBlock, metadata, 3);
+                placeSingleSaplingPreservingNbt(world, itemBlock, saplingBlock, stack, metadata, startX,     y, startZ);
+                placeSingleSaplingPreservingNbt(world, itemBlock, saplingBlock, stack, metadata, startX + 1, y, startZ);
+                placeSingleSaplingPreservingNbt(world, itemBlock, saplingBlock, stack, metadata, startX,     y, startZ + 1);
+                placeSingleSaplingPreservingNbt(world, itemBlock, saplingBlock, stack, metadata, startX + 1, y, startZ + 1);
 
-                logger.info("Planted 2x2 " + stack.getDisplayName() + " starting at (" + startX + ", " + y + ", " + startZ + ")");
+                if (DEBUG) {
+                    logger.info("Planted 2x2 " + stack.getDisplayName() + " starting at (" + startX + ", " + y + ", " + startZ + ")");
+                }
                 consumeSaplings(entityItem, stack, 4);
                 return true;
             }
