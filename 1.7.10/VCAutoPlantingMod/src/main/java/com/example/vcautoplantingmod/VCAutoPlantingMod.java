@@ -16,8 +16,8 @@ import net.minecraft.init.Blocks;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemBlock;
 import net.minecraft.item.ItemStack;
-import net.minecraft.server.MinecraftServer;
 import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.MathHelper;
 import net.minecraft.world.World;
@@ -37,7 +37,7 @@ public class VCAutoPlantingMod {
 
     public static final String MODID = "vcautoplantingmod";
     public static final String NAME = "VCAutoPlantingMod";
-    public static final String VERSION = "1.3.0";
+    public static final String VERSION = "1.3.1";
 
     private static final int CHECK_INTERVAL_TICKS = 20;
     private static final boolean DEBUG = false;
@@ -159,6 +159,14 @@ public class VCAutoPlantingMod {
         return false;
     }
 
+    private boolean isForestrySapling(ItemStack stack) {
+        if (stack == null || stack.getItem() == null) {
+            return false;
+        }
+        String registryName = GameData.getItemRegistry().getNameForObject(stack.getItem());
+        return "Forestry:sapling".equals(registryName);
+    }
+
     private boolean isBigTreeSapling(Block saplingBlock, int metadata) {
         if (saplingBlock != Blocks.sapling) {
             return false;
@@ -193,10 +201,6 @@ public class VCAutoPlantingMod {
         return saplingBlock.canPlaceBlockAt(world, x, y, z);
     }
 
-    /**
-     * Creates a single-item copy of the stack so placeBlockAt can read metadata/NBT
-     * without mutating the original EntityItem stack before consumption.
-     */
     private ItemStack createSingleSaplingCopy(ItemStack source) {
         ItemStack single = source.copy();
         single.stackSize = 1;
@@ -221,7 +225,8 @@ public class VCAutoPlantingMod {
             metadata
         );
 
-        if (!placed) {
+        // For Forestry saplings, avoid raw world.setBlock fallback without genome data
+        if (!placed && !isForestrySapling(sourceStack)) {
             placed = world.setBlock(x, y, z, saplingBlock, metadata, 3);
         }
 
@@ -230,7 +235,6 @@ public class VCAutoPlantingMod {
             if (te != null) {
                 NBTTagCompound tag = new NBTTagCompound();
                 te.writeToNBT(tag);
-                // Merge item NBT tags (like Forestry genome/species data) while keeping coordinates
                 NBTTagCompound itemTag = (NBTTagCompound) sourceStack.getTagCompound().copy();
                 for (Object keyObj : itemTag.func_150296_c()) {
                     String key = (String) keyObj;
