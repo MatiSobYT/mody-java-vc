@@ -6,7 +6,7 @@ import cpw.mods.fml.common.event.FMLInitializationEvent;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
-import cpw.mods.fml.relauncher.Side;
+import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.block.Block;
 import net.minecraft.block.material.Material;
@@ -14,6 +14,7 @@ import net.minecraft.entity.item.EntityItem;
 import net.minecraft.init.Blocks;
 import net.minecraft.item.ItemBlock;
 import net.minecraft.item.ItemStack;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.util.MathHelper;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
@@ -32,8 +33,9 @@ public class VCAutoPlantingMod {
 
     public static final String MODID = "vcautoplantingmod";
     public static final String NAME = "VCAutoPlantingMod";
-    public static final String VERSION = "1.1.2d";
+    public static final String VERSION = "1.2.0d";
 
+    // Run scan every 20 server ticks (1 second at 20 TPS)
     private static final int CHECK_INTERVAL_TICKS = 20;
     private static final boolean DEBUG = true;
 
@@ -48,15 +50,12 @@ public class VCAutoPlantingMod {
     @Mod.EventHandler
     public void init(FMLInitializationEvent event) {
         FMLCommonHandler.instance().bus().register(this);
-        logger.info(NAME + " " + VERSION + " loaded (DEBUG=" + DEBUG + ").");
+        logger.info(NAME + " " + VERSION + " initialized (server-side auto-plant active).");
     }
 
     @SubscribeEvent
-    public void onWorldTick(TickEvent.WorldTickEvent event) {
-        if (event.side != Side.SERVER || event.phase != TickEvent.Phase.END) {
-            return;
-        }
-        if (!(event.world instanceof WorldServer)) {
+    public void onServerTick(TickEvent.ServerTickEvent event) {
+        if (event.phase != TickEvent.Phase.END) {
             return;
         }
 
@@ -66,12 +65,24 @@ public class VCAutoPlantingMod {
         }
         tickCounter = 0;
 
-        World world = event.world;
-        @SuppressWarnings("unchecked")
-        List<EntityItem> entities = world.loadedEntityList;
+        MinecraftServer server = MinecraftServer.getServer();
+        if (server == null || server.worldServers == null) {
+            return;
+        }
 
-        for (int i = 0; i < entities.size(); i++) {
-            Object obj = entities.get(i);
+        for (WorldServer world : server.worldServers) {
+            if (world == null) {
+                continue;
+            }
+            scanWorldItems(world);
+        }
+    }
+
+    private void scanWorldItems(WorldServer world) {
+        List<Object> snapshot = new ArrayList<Object>(world.loadedEntityList);
+
+        for (int i = 0; i < snapshot.size(); i++) {
+            Object obj = snapshot.get(i);
             if (!(obj instanceof EntityItem)) {
                 continue;
             }
@@ -90,15 +101,11 @@ public class VCAutoPlantingMod {
                 continue;
             }
 
-            if (DEBUG) {
-                logger.info("Found sapling item: " + stack.getDisplayName()
-                    + " meta=" + stack.getItemDamage()
-                    + " count=" + stack.stackSize
-                    + " onGround=" + entityItem.onGround
-                    + " pos=(" + entityItem.posX + ", " + entityItem.posY + ", " + entityItem.posZ + ")");
-            }
-
             if (!entityItem.onGround) {
+                if (DEBUG) {
+                    logger.info("Sapling item airborne (onGround=false): " + stack.getDisplayName()
+                        + " x" + stack.stackSize + " at (" + entityItem.posX + ", " + entityItem.posY + ", " + entityItem.posZ + ")");
+                }
                 continue;
             }
 
@@ -126,10 +133,10 @@ public class VCAutoPlantingMod {
     }
 
     private boolean isReplaceableFoliage(World world, int x, int y, int z) {
-        Block current = world.getBlock(x, y, z);
         if (world.isAirBlock(x, y, z)) {
             return true;
         }
+        Block current = world.getBlock(x, y, z);
         if (current == Blocks.tallgrass
             || current == Blocks.red_flower
             || current == Blocks.yellow_flower
@@ -154,7 +161,7 @@ public class VCAutoPlantingMod {
     private void tryPlantSapling(World world, EntityItem entityItem, ItemStack stack) {
         if (!(stack.getItem() instanceof ItemBlock)) {
             if (DEBUG) {
-                logger.info("Skip: item is not ItemBlock -> " + stack.getItem());
+                logger.info("Skipped non-ItemBlock sapling: " + stack.getItem());
             }
             return;
         }
@@ -184,17 +191,15 @@ public class VCAutoPlantingMod {
 
         if (!canPlaceSaplingAt(world, saplingBlock, x, targetY, z)) {
             if (DEBUG) {
-                logger.info("Cannot place at (" + x + ", " + targetY + ", " + z + ") on soil="
-                    + world.getBlock(x, targetY - 1, z).getUnlocalizedName()
-                    + " blockAt=" + world.getBlock(x, targetY, z).getUnlocalizedName());
+                logger.info("Cannot plant " + stack.getDisplayName() + " at (" + x + ", " + targetY + ", " + z + ")"
+                    + " block=" + world.getBlock(x, targetY, z).getUnlocalizedName()
+                    + " soil=" + world.getBlock(x, targetY - 1, z).getUnlocalizedName());
             }
             return;
         }
 
         if (world.setBlock(x, targetY, z, saplingBlock, metadata, 3)) {
-            if (DEBUG) {
-                logger.info("Planted 1x1 sapling at (" + x + ", " + targetY + ", " + z + ")");
-            }
+            logger.info("Planted 1x1 " + stack.getDisplayName() + " at (" + x + ", " + targetY + ", " + z + ")");
             consumeSaplings(entityItem, stack, 1);
         }
     }
@@ -222,9 +227,7 @@ public class VCAutoPlantingMod {
                 world.setBlock(startX,     y, startZ + 1, saplingBlock, metadata, 3);
                 world.setBlock(startX + 1, y, startZ + 1, saplingBlock, metadata, 3);
 
-                if (DEBUG) {
-                    logger.info("Planted 2x2 saplings starting at (" + startX + ", " + y + ", " + startZ + ")");
-                }
+                logger.info("Planted 2x2 " + stack.getDisplayName() + " starting at (" + startX + ", " + y + ", " + startZ + ")");
                 consumeSaplings(entityItem, stack, 4);
                 return true;
             }

@@ -1,0 +1,5 @@
+Ziomek
+Jak update robisz to wersje w 3 miejscach musisz bumpnac:
+VibeCodedPauseMod.java w src/main/java itd.
+mcmod.info w src/main/resources
+build.gradle w /*
