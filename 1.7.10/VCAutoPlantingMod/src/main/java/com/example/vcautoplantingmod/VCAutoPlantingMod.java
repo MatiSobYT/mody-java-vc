@@ -1,5 +1,6 @@
 package com.example.vcautoplantingmod;
 
+import com.mojang.authlib.GameProfile;
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.Mod;
 import cpw.mods.fml.common.event.FMLInitializationEvent;
@@ -7,11 +8,15 @@ import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import cpw.mods.fml.common.registry.GameData;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import net.minecraft.block.Block;
 import net.minecraft.block.material.Material;
 import net.minecraft.entity.item.EntityItem;
+import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.init.Blocks;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemBlock;
@@ -23,6 +28,7 @@ import net.minecraft.util.MathHelper;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
 import net.minecraftforge.common.IPlantable;
+import net.minecraftforge.common.util.FakePlayerFactory;
 import net.minecraftforge.common.util.ForgeDirection;
 import net.minecraftforge.oredict.OreDictionary;
 import org.apache.logging.log4j.Logger;
@@ -37,10 +43,14 @@ public class VCAutoPlantingMod {
 
     public static final String MODID = "vcautoplantingmod";
     public static final String NAME = "VCAutoPlantingMod";
-    public static final String VERSION = "1.3.1";
+    public static final String VERSION = "1.3.3";
 
     private static final int CHECK_INTERVAL_TICKS = 20;
     private static final boolean DEBUG = false;
+    private static final GameProfile FAKE_PLAYER_PROFILE = new GameProfile(
+        UUID.fromString("11111111-2222-3333-4444-555555555555"),
+        "[VCAutoPlantingMod]"
+    );
 
     private static Logger logger;
     private int tickCounter = 0;
@@ -201,19 +211,121 @@ public class VCAutoPlantingMod {
         return saplingBlock.canPlaceBlockAt(world, x, y, z);
     }
 
+    private boolean canPlaceForestrySaplingAt(World world, int x, int y, int z) {
+        if (!isReplaceableFoliage(world, x, y, z)) {
+            return false;
+        }
+        Block soil = world.getBlock(x, y - 1, z);
+        return soil == Blocks.dirt || soil == Blocks.grass
+            || soil.canSustainPlant(world, x, y - 1, z, ForgeDirection.UP, (IPlantable) Blocks.sapling);
+    }
+
     private ItemStack createSingleSaplingCopy(ItemStack source) {
         ItemStack single = source.copy();
         single.stackSize = 1;
         return single;
     }
 
+    private EntityPlayer getServerPlayer(World world) {
+        if (world instanceof WorldServer) {
+            return FakePlayerFactory.get((WorldServer) world, FAKE_PLAYER_PROFILE);
+        }
+        return null;
+    }
+
+    private boolean tryPlantForestrySapling(World world, EntityItem entityItem, ItemStack stack, int x, int y, int z) {
+        int targetY = y;
+        if (!canPlaceForestrySaplingAt(world, x, targetY, z)
+            && canPlaceForestrySaplingAt(world, x, y - 1, z)) {
+            targetY = y - 1;
+        }
+
+        if (!canPlaceForestrySaplingAt(world, x, targetY, z)) {
+            return false;
+        }
+
+        if (!world.isAirBlock(x, targetY, z) && isReplaceableFoliage(world, x, targetY, z)) {
+            world.setBlockToAir(x, targetY, z);
+        }
+
+        EntityPlayer fakePlayer = getServerPlayer(world);
+        if (fakePlayer == null) {
+            return false;
+        }
+
+        ItemStack singleCopy = createSingleSaplingCopy(stack);
+
+        try {
+            Class<?> treeManagerClass = Class.forName("forestry.api.arboriculture.TreeManager");
+            Field treeRootField = treeManagerClass.getField("treeRoot");
+            Object treeRoot = treeRootField.get(null);
+            if (treeRoot != null) {
+                Method getMemberMethod = treeRoot.getClass().getMethod("getMember", ItemStack.class);
+                Object tree = getMemberMethod.invoke(treeRoot, singleCopy);
+                if (tree != null) {
+                    Method plantMethod = null;
+                    for (Method m : tree.getClass().getMethods()) {
+                        if ("plantSapling".equals(m.getName()) && m.getParameterTypes().length == 5) {
+                            plantMethod = m;
+                            break;
+                        }
+                    }
+                    if (plantMethod != null) {
+                        Object res = plantMethod.invoke(tree, world, fakePlayer.getGameProfile(), x, targetY, z);
+                        boolean planted = !(res instanceof Boolean) || ((Boolean) res).booleanValue();
+                        if (planted && !world.isAirBlock(x, targetY, z)) {
+                            if (DEBUG) {
+                                logger.info("Planted Forestry sapling via TreeManager at (" + x + ", " + targetY + ", " + z + ")");
+                            }
+                            consumeSaplings(entityItem, stack, 1);
+                            return true;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            if (DEBUG) {
+                logger.info("Forestry TreeManager reflection fallback: " + t.getMessage());
+            }
+        }
+
+        try {
+            boolean used = stack.getItem().onItemUse(
+                singleCopy,
+                fakePlayer,
+                world,
+                x,
+                targetY - 1,
+                z,
+                1,
+                0.5F,
+                1.0F,
+                0.5F
+            );
+            if (used && !world.isAirBlock(x, targetY, z)) {
+                if (DEBUG) {
+                    logger.info("Planted Forestry sapling via onItemUse at (" + x + ", " + targetY + ", " + z + ")");
+                }
+                consumeSaplings(entityItem, stack, 1);
+                return true;
+            }
+        } catch (Throwable t) {
+            if (DEBUG) {
+                logger.warn("Forestry onItemUse failed safely: " + t.getMessage());
+            }
+        }
+
+        return false;
+    }
+
     private boolean placeSingleSaplingPreservingNbt(World world, ItemBlock itemBlock,
                                                    Block saplingBlock, ItemStack sourceStack,
                                                    int metadata, int x, int y, int z) {
         ItemStack singleCopy = createSingleSaplingCopy(sourceStack);
+        EntityPlayer fakePlayer = getServerPlayer(world);
         boolean placed = itemBlock.placeBlockAt(
             singleCopy,
-            null,
+            fakePlayer,
             world,
             x,
             y,
@@ -225,8 +337,7 @@ public class VCAutoPlantingMod {
             metadata
         );
 
-        // For Forestry saplings, avoid raw world.setBlock fallback without genome data
-        if (!placed && !isForestrySapling(sourceStack)) {
+        if (!placed) {
             placed = world.setBlock(x, y, z, saplingBlock, metadata, 3);
         }
 
@@ -253,6 +364,15 @@ public class VCAutoPlantingMod {
     }
 
     private void tryPlantSapling(World world, EntityItem entityItem, ItemStack stack) {
+        int x = MathHelper.floor_double(entityItem.posX);
+        int y = MathHelper.floor_double(entityItem.posY);
+        int z = MathHelper.floor_double(entityItem.posZ);
+
+        if (isForestrySapling(stack)) {
+            tryPlantForestrySapling(world, entityItem, stack, x, y, z);
+            return;
+        }
+
         if (!(stack.getItem() instanceof ItemBlock)) {
             if (DEBUG) {
                 logger.info("Skipped non-ItemBlock sapling: " + stack.getItem());
@@ -266,9 +386,6 @@ public class VCAutoPlantingMod {
             return;
         }
 
-        int x = MathHelper.floor_double(entityItem.posX);
-        int y = MathHelper.floor_double(entityItem.posY);
-        int z = MathHelper.floor_double(entityItem.posZ);
         int metadata = itemBlock.getMetadata(stack.getItemDamage());
 
         int targetY = y;
