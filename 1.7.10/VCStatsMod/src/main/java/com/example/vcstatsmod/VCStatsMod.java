@@ -8,8 +8,10 @@ import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.PlayerEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import cpw.mods.fml.common.registry.GameData;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -48,16 +50,33 @@ public class VCStatsMod {
 
     public static final String MODID = "vcstatsmod";
     public static final String NAME = "VCStatsMod";
-    public static final String VERSION = "1.1.0";
+    public static final String VERSION = "1.1.1";
 
     private static final String DATA_NAME = "vcstats_data";
     private static final String TRIGGER_PREFIX = "bro give me stats about ";
 
+    // Configurable delay (in server ticks; 20 ticks = ~1 second at 20 TPS) before sending stat replies
+    private static final int CHAT_REPLY_DELAY_TICKS = 10;
+    private static final int LINE_STAGGER_TICKS = 1;
+
     private static Logger logger;
-    private int tickCounter = 0;
+    private int statsTickCounter = 0;
 
     // Transient per-session position cache for distance tracking
     private final Map<String, double[]> lastPositions = new HashMap<String, double[]>();
+
+    // Queued chat lines waiting for their tick countdown in onServerTick
+    private final List<PendingChatMessage> pendingMessages = new ArrayList<PendingChatMessage>();
+
+    private static class PendingChatMessage {
+        int remainingTicks;
+        final String text;
+
+        PendingChatMessage(int remainingTicks, String text) {
+            this.remainingTicks = Math.max(0, remainingTicks);
+            this.text = text;
+        }
+    }
 
     @Mod.EventHandler
     public void preInit(FMLPreInitializationEvent event) {
@@ -68,21 +87,26 @@ public class VCStatsMod {
     public void init(FMLInitializationEvent event) {
         MinecraftForge.EVENT_BUS.register(this);
         FMLCommonHandler.instance().bus().register(this);
-        logger.info(NAME + " " + VERSION + " initialized (GTNH server-side stats tracker active).");
+        logger.info(NAME + " " + VERSION + " initialized (GTNH server-side stats tracker active, chat delay="
+            + CHAT_REPLY_DELAY_TICKS + "t).");
     }
 
-    // --- Event Tracking ---
+    // --- Event Tracking & Delayed Chat Flush ---
 
     @SubscribeEvent
     public void onServerTick(TickEvent.ServerTickEvent event) {
         if (event.phase != TickEvent.Phase.END) {
             return;
         }
-        tickCounter++;
-        if (tickCounter < 20) {
+
+        // Flush delayed chat messages every tick so short delays stay accurate
+        flushPendingMessages();
+
+        statsTickCounter++;
+        if (statsTickCounter < 20) {
             return;
         }
-        tickCounter = 0;
+        statsTickCounter = 0;
 
         StatsWorldData data = getStatsData();
         if (data == null) {
@@ -102,7 +126,7 @@ public class VCStatsMod {
                 ps.visitedDimensions.add(player.dimension);
                 data.worldVisitedDimensions.add(player.dimension);
 
-                // Track horizontal distance traveled per second (ignoring teleports > 100 blocks/s)
+                // Track horizontal distance traveled per second (ignoring teleports >= 100 blocks/s)
                 String key = name.toLowerCase(Locale.ROOT);
                 double[] prev = lastPositions.get(key);
                 if (prev != null && (int) prev[0] == player.dimension) {
@@ -119,6 +143,34 @@ public class VCStatsMod {
             }
         }
         data.markDirty();
+    }
+
+    private void flushPendingMessages() {
+        if (pendingMessages.isEmpty()) {
+            return;
+        }
+
+        Iterator<PendingChatMessage> it = pendingMessages.iterator();
+        while (it.hasNext()) {
+            PendingChatMessage msg = it.next();
+            if (msg.remainingTicks <= 0) {
+                it.remove();
+                broadcast(msg.text);
+            } else {
+                msg.remainingTicks--;
+            }
+        }
+    }
+
+    private void queueBroadcast(String text, int delayTicks) {
+        pendingMessages.add(new PendingChatMessage(delayTicks, text));
+    }
+
+    private void queueStatBlock(List<String> lines) {
+        for (int i = 0; i < lines.size(); i++) {
+            int delay = CHAT_REPLY_DELAY_TICKS + (i * LINE_STAGGER_TICKS);
+            queueBroadcast(lines.get(i), delay);
+        }
     }
 
     @SubscribeEvent
@@ -348,15 +400,15 @@ public class VCStatsMod {
         }
 
         if ("the world".equalsIgnoreCase(target) || "world".equalsIgnoreCase(target)) {
-            sendWorldStats(server, data);
+            queueWorldStats(server, data);
         } else if ("top".equalsIgnoreCase(target) || "leaderboard".equalsIgnoreCase(target)) {
-            sendLeaderboardStats(data);
+            queueLeaderboardStats(data);
         } else {
-            sendPlayerStats(server, data, target);
+            queuePlayerStats(server, data, target);
         }
     }
 
-    private void sendWorldStats(MinecraftServer server, StatsWorldData data) {
+    private void queueWorldStats(MinecraftServer server, StatsWorldData data) {
         WorldServer overworld = DimensionManager.getWorld(0);
         long worldDays = overworld != null ? (overworld.getWorldTime() / 24000L) : 0L;
         int loadedChunks = 0;
@@ -372,23 +424,27 @@ public class VCStatsMod {
             }
         }
 
-        broadcast(EnumChatFormatting.GOLD + "========== [ GTNH World Stats ] ==========");
-        broadcast(EnumChatFormatting.YELLOW + "In-Game Days Passed: " + EnumChatFormatting.WHITE + worldDays
+        List<String> lines = new ArrayList<String>();
+        lines.add(EnumChatFormatting.GOLD + "========== [ GTNH World Stats ] ==========");
+        lines.add(EnumChatFormatting.YELLOW + "In-Game Days Passed: " + EnumChatFormatting.WHITE + worldDays
             + EnumChatFormatting.GRAY + " (Active Dims: " + activeDims + " / Explored: " + data.worldVisitedDimensions.size() + ")");
-        broadcast(EnumChatFormatting.YELLOW + "Tracked Server Time: " + EnumChatFormatting.WHITE + formatDuration(data.worldPlaySeconds));
-        broadcast(EnumChatFormatting.YELLOW + "Unique Players Tracked: " + EnumChatFormatting.WHITE + data.players.size());
-        broadcast(EnumChatFormatting.YELLOW + "Blocks Broken / Placed: " + EnumChatFormatting.WHITE + data.worldBlocksBroken + " / " + data.worldBlocksPlaced);
-        broadcast(EnumChatFormatting.YELLOW + "Ores Mined / Items Crafted: " + EnumChatFormatting.WHITE + data.worldOresMined + " / " + data.worldItemsCrafted);
-        broadcast(EnumChatFormatting.YELLOW + "GT Machines / Tech Placed: " + EnumChatFormatting.WHITE + data.worldGtMachinesPlaced + " / " + data.worldTechBlocksPlaced);
-        broadcast(EnumChatFormatting.YELLOW + "Mobs Killed / Player Deaths: " + EnumChatFormatting.WHITE + data.worldMobsKilled + " / " + data.worldPlayerDeaths);
-        broadcast(EnumChatFormatting.YELLOW + "Loaded: " + EnumChatFormatting.WHITE + loadedChunks + " chunks, " + loadedEntities + " entities");
-        broadcast(EnumChatFormatting.GOLD + "==========================================");
+        lines.add(EnumChatFormatting.YELLOW + "Tracked Server Time: " + EnumChatFormatting.WHITE + formatDuration(data.worldPlaySeconds));
+        lines.add(EnumChatFormatting.YELLOW + "Unique Players Tracked: " + EnumChatFormatting.WHITE + data.players.size());
+        lines.add(EnumChatFormatting.YELLOW + "Blocks Broken / Placed: " + EnumChatFormatting.WHITE + data.worldBlocksBroken + " / " + data.worldBlocksPlaced);
+        lines.add(EnumChatFormatting.YELLOW + "Ores Mined / Items Crafted: " + EnumChatFormatting.WHITE + data.worldOresMined + " / " + data.worldItemsCrafted);
+        lines.add(EnumChatFormatting.YELLOW + "GT Machines / Tech Placed: " + EnumChatFormatting.WHITE + data.worldGtMachinesPlaced + " / " + data.worldTechBlocksPlaced);
+        lines.add(EnumChatFormatting.YELLOW + "Mobs Killed / Player Deaths: " + EnumChatFormatting.WHITE + data.worldMobsKilled + " / " + data.worldPlayerDeaths);
+        lines.add(EnumChatFormatting.YELLOW + "Loaded: " + EnumChatFormatting.WHITE + loadedChunks + " chunks, " + loadedEntities + " entities");
+        lines.add(EnumChatFormatting.GOLD + "==========================================");
+        queueStatBlock(lines);
     }
 
-    private void sendPlayerStats(MinecraftServer server, StatsWorldData data, String targetNick) {
+    private void queuePlayerStats(MinecraftServer server, StatsWorldData data, String targetNick) {
         PlayerStats ps = data.findPlayerIgnoreCase(targetNick);
+        List<String> lines = new ArrayList<String>();
         if (ps == null) {
-            broadcast(EnumChatFormatting.RED + "[Stats] No recorded stats found for player: " + EnumChatFormatting.WHITE + targetNick);
+            lines.add(EnumChatFormatting.RED + "[Stats] No recorded stats found for player: " + EnumChatFormatting.WHITE + targetNick);
+            queueStatBlock(lines);
             return;
         }
 
@@ -397,23 +453,26 @@ public class VCStatsMod {
             ? (EnumChatFormatting.GREEN + "ONLINE (Dim " + onlinePlayer.dimension + ")")
             : (EnumChatFormatting.GRAY + "OFFLINE");
 
-        broadcast(EnumChatFormatting.AQUA + "====== [ GTNH Stats: " + ps.name + " ] ======");
-        broadcast(EnumChatFormatting.YELLOW + "Status: " + status);
-        broadcast(EnumChatFormatting.YELLOW + "Playtime: " + EnumChatFormatting.WHITE + formatDuration(ps.playSeconds)
+        lines.add(EnumChatFormatting.AQUA + "====== [ GTNH Stats: " + ps.name + " ] ======");
+        lines.add(EnumChatFormatting.YELLOW + "Status: " + status);
+        lines.add(EnumChatFormatting.YELLOW + "Playtime: " + EnumChatFormatting.WHITE + formatDuration(ps.playSeconds)
             + EnumChatFormatting.GRAY + " (Joins: " + ps.joins + ")");
-        broadcast(EnumChatFormatting.YELLOW + "Distance / Dims Visited: " + EnumChatFormatting.WHITE + formatDistance(ps.blocksTraveled)
+        lines.add(EnumChatFormatting.YELLOW + "Distance / Dims Visited: " + EnumChatFormatting.WHITE + formatDistance(ps.blocksTraveled)
             + EnumChatFormatting.GRAY + " (" + ps.visitedDimensions.size() + " dims)");
-        broadcast(EnumChatFormatting.YELLOW + "Blocks Broken / Placed: " + EnumChatFormatting.WHITE + ps.blocksBroken + " / " + ps.blocksPlaced);
-        broadcast(EnumChatFormatting.YELLOW + "Ores Mined / Crafted: " + EnumChatFormatting.WHITE + ps.oresMined + " / " + ps.itemsCrafted);
-        broadcast(EnumChatFormatting.YELLOW + "GT Machines / Tech Placed: " + EnumChatFormatting.WHITE + ps.gtMachinesPlaced + " / " + ps.techBlocksPlaced);
-        broadcast(EnumChatFormatting.YELLOW + "Mob Kills / PvP / Deaths: " + EnumChatFormatting.WHITE + ps.mobKills + " / " + ps.playerKills + " / " + ps.deaths);
-        broadcast(EnumChatFormatting.YELLOW + "Items Picked Up: " + EnumChatFormatting.WHITE + ps.itemsPickedUp);
-        broadcast(EnumChatFormatting.AQUA + "=========================================");
+        lines.add(EnumChatFormatting.YELLOW + "Blocks Broken / Placed: " + EnumChatFormatting.WHITE + ps.blocksBroken + " / " + ps.blocksPlaced);
+        lines.add(EnumChatFormatting.YELLOW + "Ores Mined / Crafted: " + EnumChatFormatting.WHITE + ps.oresMined + " / " + ps.itemsCrafted);
+        lines.add(EnumChatFormatting.YELLOW + "GT Machines / Tech Placed: " + EnumChatFormatting.WHITE + ps.gtMachinesPlaced + " / " + ps.techBlocksPlaced);
+        lines.add(EnumChatFormatting.YELLOW + "Mob Kills / PvP / Deaths: " + EnumChatFormatting.WHITE + ps.mobKills + " / " + ps.playerKills + " / " + ps.deaths);
+        lines.add(EnumChatFormatting.YELLOW + "Items Picked Up: " + EnumChatFormatting.WHITE + ps.itemsPickedUp);
+        lines.add(EnumChatFormatting.AQUA + "=========================================");
+        queueStatBlock(lines);
     }
 
-    private void sendLeaderboardStats(StatsWorldData data) {
+    private void queueLeaderboardStats(StatsWorldData data) {
+        List<String> lines = new ArrayList<String>();
         if (data.players.isEmpty()) {
-            broadcast(EnumChatFormatting.RED + "[Stats] No player data recorded yet.");
+            lines.add(EnumChatFormatting.RED + "[Stats] No player data recorded yet.");
+            queueStatBlock(lines);
             return;
         }
 
@@ -429,12 +488,13 @@ public class VCStatsMod {
             if (topKills == null || ps.mobKills > topKills.mobKills) topKills = ps;
         }
 
-        broadcast(EnumChatFormatting.LIGHT_PURPLE + "======= [ GTNH Server Leaders ] =======");
-        broadcast(EnumChatFormatting.YELLOW + "Most Playtime: " + EnumChatFormatting.WHITE + topTime.name + " (" + formatDuration(topTime.playSeconds) + ")");
-        broadcast(EnumChatFormatting.YELLOW + "Most Ores Mined: " + EnumChatFormatting.WHITE + topOres.name + " (" + topOres.oresMined + ")");
-        broadcast(EnumChatFormatting.YELLOW + "Most GT Machines Placed: " + EnumChatFormatting.WHITE + topGt.name + " (" + topGt.gtMachinesPlaced + ")");
-        broadcast(EnumChatFormatting.YELLOW + "Most Mob Kills: " + EnumChatFormatting.WHITE + topKills.name + " (" + topKills.mobKills + ")");
-        broadcast(EnumChatFormatting.LIGHT_PURPLE + "=======================================");
+        lines.add(EnumChatFormatting.LIGHT_PURPLE + "======= [ GTNH Server Leaders ] =======");
+        lines.add(EnumChatFormatting.YELLOW + "Most Playtime: " + EnumChatFormatting.WHITE + topTime.name + " (" + formatDuration(topTime.playSeconds) + ")");
+        lines.add(EnumChatFormatting.YELLOW + "Most Ores Mined: " + EnumChatFormatting.WHITE + topOres.name + " (" + topOres.oresMined + ")");
+        lines.add(EnumChatFormatting.YELLOW + "Most GT Machines Placed: " + EnumChatFormatting.WHITE + topGt.name + " (" + topGt.gtMachinesPlaced + ")");
+        lines.add(EnumChatFormatting.YELLOW + "Most Mob Kills: " + EnumChatFormatting.WHITE + topKills.name + " (" + topKills.mobKills + ")");
+        lines.add(EnumChatFormatting.LIGHT_PURPLE + "=======================================");
+        queueStatBlock(lines);
     }
 
     private void broadcast(String text) {
