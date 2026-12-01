@@ -1,0 +1,16 @@
+[
+  {
+    "modid": "vcstatsmod",
+    "name": "Vibe Coded Statistic Mod",
+    "description": "GTNH server-side stats tracker",
+    "version": "1.1.0",
+    "mcversion": "1.7.10",
+    "url": "",
+    "updateUrl": "",
+    "authorList": ["MatiSobYT"],
+    "credits": "",
+    "logoFile": "",
+    "screenshots": [],
+    "dependencies": []
+  }
+]
