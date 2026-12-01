@@ -1,9 +1,9 @@
 [
   {
-    "modid": "vibecodedpausemod",
+    "modid": "vcpausemod",
     "name": "Vibe Coded Pause Mod",
     "description": "Pauses world time advancement on a dedicated server when no players are connected.",
-    "version": "1.4.2",
+    "version": "1.4.3",
     "mcversion": "1.7.10",
     "url": "",
     "updateUrl": "",

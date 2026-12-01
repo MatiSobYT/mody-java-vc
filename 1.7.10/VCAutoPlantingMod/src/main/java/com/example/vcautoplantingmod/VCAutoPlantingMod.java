@@ -43,7 +43,7 @@ public class VCAutoPlantingMod {
 
     public static final String MODID = "vcautoplantingmod";
     public static final String NAME = "VCAutoPlantingMod";
-    public static final String VERSION = "1.3.3";
+    public static final String VERSION = "1.3.4";
 
     private static final int CHECK_INTERVAL_TICKS = 20;
     private static final boolean DEBUG = false;

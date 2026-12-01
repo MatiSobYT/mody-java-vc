@@ -23,9 +23,9 @@ buildscript {
 
 apply plugin: 'forge'
 
-version = "1.4.2"
-group = "com.example.vibecodedpausemod"
-archivesBaseName = "VibeCodedPauseMod"
+version = "1.4.3"
+group = "com.example.vcpausemod"
+archivesBaseName = "VCPauseMod"
 
 sourceCompatibility = 1.8
 targetCompatibility = 1.8

@@ -1,4 +1,4 @@
-package com.example.vibecodedpausemod;
+package com.example.vcpausemod;
 
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.Mod;
@@ -16,16 +16,16 @@ import net.minecraft.world.storage.WorldInfo;
 import org.apache.logging.log4j.Logger;
 
 @Mod(
-    modid = VibeCodedPauseMod.MODID,
-    name = VibeCodedPauseMod.NAME,
-    version = VibeCodedPauseMod.VERSION,
+    modid = VCPauseMod.MODID,
+    name = VCPauseMod.NAME,
+    version = VCPauseMod.VERSION,
     acceptableRemoteVersions = "*"
 )
-public class VibeCodedPauseMod {
+public class VCPauseMod {
 
-    public static final String MODID = "vibecodedpausemod";
-    public static final String NAME = "Vibe Coded Pause Mod";
-    public static final String VERSION = "1.4.2";
+    public static final String MODID = "vcpausemod";
+    public static final String NAME = "VCPauseMod";
+    public static final String VERSION = "1.4.3";
 
     // 20 tickow = 1 sekunda -> 600 tickow = 30 sekund
     private static final int PAUSE_DELAY_TICKS = 600;
